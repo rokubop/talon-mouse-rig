@@ -1245,11 +1245,23 @@ def _build_classes(core):
         # PUBLIC STATE ACCESSORS (inner classes)
         # ====================================================================
 
+        def _base_target(self, input_type: str, property_name: str):
+            """Where an unfinished base change of one input type's property
+            ends, or None. Scroll and move keep separate base layers."""
+            for group in self._layer_groups.values():
+                if (group.is_base and group.property == property_name
+                        and getattr(group, "input_type", "move") == input_type):
+                    for builder in group.builders:
+                        if not builder.lifecycle.is_complete():
+                            return builder.target_value
+            return None
+
         class CardinalPropertyState:
             """Smart accessor for direction_cardinal with .current and .target"""
-            def __init__(self, rig_state, current_cardinal: Optional[str]):
+            def __init__(self, rig_state, current_cardinal: Optional[str], input_type: str = "move"):
                 self._rig_state = rig_state
                 self._current_cardinal = current_cardinal
+                self._input_type = input_type
 
             @property
             def current(self) -> Optional[str]:
@@ -1257,15 +1269,9 @@ def _build_classes(core):
 
             @property
             def target(self) -> Optional[str]:
-                layer_name = "base.direction"
-                if layer_name in self._rig_state._layer_groups:
-                    group = self._rig_state._layer_groups[layer_name]
-                    if len(group.builders) > 0:
-                        for builder in group.builders:
-                            if not builder.lifecycle.is_complete():
-                                target_dir = builder.target_value
-                                if is_vec2(target_dir):
-                                    return self._rig_state._get_cardinal_direction(target_dir)
+                target_dir = self._rig_state._base_target(self._input_type, "direction")
+                if is_vec2(target_dir):
+                    return self._rig_state._get_cardinal_direction(target_dir)
                 return None
 
             def __repr__(self):
@@ -1444,10 +1450,11 @@ def _build_classes(core):
 
         class BasePropertyState:
             """Smart accessor for base state properties with .current and .target"""
-            def __init__(self, rig_state, property_name: str, base_value):
+            def __init__(self, rig_state, property_name: str, base_value, input_type: str = "move"):
                 self._rig_state = rig_state
                 self._property_name = property_name
                 self._base_value = base_value
+                self._input_type = input_type
 
             @property
             def current(self):
@@ -1455,17 +1462,11 @@ def _build_classes(core):
 
             @property
             def target(self):
-                layer_name = f"base.{self._property_name}"
-                if layer_name in self._rig_state._layer_groups:
-                    group = self._rig_state._layer_groups[layer_name]
-                    if len(group.builders) > 0:
-                        for builder in group.builders:
-                            if not builder.lifecycle.is_complete():
-                                return builder.target_value
-                return None
+                return self._rig_state._base_target(self._input_type, self._property_name)
 
             def __repr__(self):
-                return f"BasePropertyState('{self._property_name}', value={self._base_value}, target={self.target})"
+                name = self._property_name if self._input_type == "move" else f"{self._input_type}.{self._property_name}"
+                return f"BasePropertyState('{name}', value={self._base_value}, target={self.target})"
 
             def __str__(self):
                 return str(self._base_value)
@@ -1612,25 +1613,25 @@ def _build_classes(core):
             @property
             def pos(self):
                 base_scroll_amount = self._rig_state._base_scroll_direction * self._rig_state._base_scroll_speed
-                return _MouseRigState.BasePropertyState(self._rig_state, "scroll", base_scroll_amount)
+                return _MouseRigState.BasePropertyState(self._rig_state, "vector", base_scroll_amount, "scroll")
 
             @property
             def speed(self):
-                return _MouseRigState.BasePropertyState(self._rig_state, "scroll_speed", self._rig_state._base_scroll_speed)
+                return _MouseRigState.BasePropertyState(self._rig_state, "speed", self._rig_state._base_scroll_speed, "scroll")
 
             @property
             def direction(self):
-                return _MouseRigState.BasePropertyState(self._rig_state, "scroll_direction", self._rig_state._base_scroll_direction)
+                return _MouseRigState.BasePropertyState(self._rig_state, "direction", self._rig_state._base_scroll_direction, "scroll")
 
             @property
             def direction_cardinal(self):
                 cardinal = self._rig_state._get_cardinal_direction(self._rig_state._base_scroll_direction)
-                return _MouseRigState.CardinalPropertyState(self._rig_state, cardinal)
+                return _MouseRigState.CardinalPropertyState(self._rig_state, cardinal, "scroll")
 
             @property
             def vector(self):
                 base_scroll_vector = self._rig_state._base_scroll_direction * self._rig_state._base_scroll_speed
-                return _MouseRigState.BasePropertyState(self._rig_state, "scroll_vector", base_scroll_vector)
+                return _MouseRigState.BasePropertyState(self._rig_state, "vector", base_scroll_vector, "scroll")
 
             @property
             def current(self):
@@ -1638,14 +1639,7 @@ def _build_classes(core):
 
             @property
             def target(self):
-                for layer_name, group in self._rig_state._layer_groups.items():
-                    if (group.is_base and
-                        group.property in ("scroll", "scroll_vector") and
-                        len(group.builders) > 0):
-                        for builder in group.builders:
-                            if not builder.lifecycle.is_complete():
-                                return builder.target_value
-                return None
+                return self._rig_state._base_target("scroll", "vector")
 
             @property
             def x(self):
@@ -1675,29 +1669,29 @@ def _build_classes(core):
             def pos(self):
                 scroll_speed = self._rig_state._compute_current_state()[3]
                 scroll_direction = self._rig_state._compute_current_state()[4]
-                return _MouseRigState.SmartPropertyState(self._rig_state, "scroll", scroll_direction * scroll_speed)
+                return _MouseRigState.SmartPropertyState(self._rig_state, "vector", scroll_direction * scroll_speed, "scroll")
 
             @property
             def speed(self):
                 scroll_speed_val = self._rig_state._compute_current_state()[3]
-                return _MouseRigState.SmartPropertyState(self._rig_state, "scroll_speed", scroll_speed_val)
+                return _MouseRigState.SmartPropertyState(self._rig_state, "speed", scroll_speed_val, "scroll")
 
             @property
             def direction(self):
                 scroll_direction_vec = self._rig_state._compute_current_state()[4]
-                return _MouseRigState.SmartPropertyState(self._rig_state, "scroll_direction", scroll_direction_vec)
+                return _MouseRigState.SmartPropertyState(self._rig_state, "direction", scroll_direction_vec, "scroll")
 
             @property
             def direction_cardinal(self):
                 scroll_direction_vec = self._rig_state._compute_current_state()[4]
                 cardinal = self._rig_state._get_cardinal_direction(scroll_direction_vec)
-                return _MouseRigState.CardinalPropertyState(self._rig_state, cardinal)
+                return _MouseRigState.CardinalPropertyState(self._rig_state, cardinal, "scroll")
 
             @property
             def vector(self):
                 scroll_speed = self._rig_state._compute_current_state()[3]
                 scroll_direction = self._rig_state._compute_current_state()[4]
-                return _MouseRigState.SmartPropertyState(self._rig_state, "scroll_vector", scroll_direction * scroll_speed)
+                return _MouseRigState.SmartPropertyState(self._rig_state, "vector", scroll_direction * scroll_speed, "scroll")
 
             @property
             def current(self):
@@ -1707,14 +1701,7 @@ def _build_classes(core):
 
             @property
             def target(self):
-                for layer_name, group in self._rig_state._layer_groups.items():
-                    if (group.is_base and
-                        group.property in ("scroll", "scroll_vector") and
-                        len(group.builders) > 0):
-                        for builder in group.builders:
-                            if not builder.lifecycle.is_complete():
-                                return builder.target_value
-                return None
+                return self._rig_state._base_target("scroll", "vector")
 
             @property
             def x(self):
@@ -1732,10 +1719,13 @@ def _build_classes(core):
 
         class SmartPropertyState:
             """Smart accessor that provides both computed value and layer mode states"""
-            def __init__(self, rig_state, property_name: str, computed_value):
+            def __init__(self, rig_state, property_name: str, computed_value, input_type: str = "move"):
                 self._rig_state = rig_state
                 self._property_name = property_name
                 self._computed_current = computed_value
+                self._input_type = input_type
+                # Implicit layers are "speed.offset" for move, "scroll:speed.offset" for scroll
+                self._layer_prefix = "" if input_type == "move" else f"{input_type}:"
 
             @property
             def current(self):
@@ -1743,14 +1733,7 @@ def _build_classes(core):
 
             @property
             def target(self):
-                for layer_name, group in self._rig_state._layer_groups.items():
-                    if (group.is_base and
-                        group.property == self._property_name and
-                        len(group.builders) > 0):
-                        for builder in group.builders:
-                            if not builder.lifecycle.is_complete():
-                                return builder.target_value
-                return None
+                return self._rig_state._base_target(self._input_type, self._property_name)
 
             @property
             def x(self):
@@ -1766,24 +1749,22 @@ def _build_classes(core):
 
             @property
             def offset(self):
-                layer_name = f"{self._property_name}.offset"
-                return self._rig_state.layers[layer_name]
+                return self._rig_state.layers[f"{self._layer_prefix}{self._property_name}.offset"]
 
             @property
             def override(self):
-                layer_name = f"{self._property_name}.override"
-                return self._rig_state.layers[layer_name]
+                return self._rig_state.layers[f"{self._layer_prefix}{self._property_name}.override"]
 
             @property
             def scale(self):
-                layer_name = f"{self._property_name}.scale"
-                return self._rig_state.layers[layer_name]
+                return self._rig_state.layers[f"{self._layer_prefix}{self._property_name}.scale"]
 
             def __repr__(self):
                 prop_type = "Vec2" if hasattr(self._computed_current, 'x') else "scalar"
+                layer = f"{self._layer_prefix}{self._property_name}"
 
                 parts = [
-                    f"SmartPropertyState('{self._property_name}')",
+                    f"SmartPropertyState('{layer}')",
                     f"  .current - Current computed {self._property_name}",
                     f"  .target - Target from base animation (or None)",
                 ]
@@ -1795,9 +1776,9 @@ def _build_classes(core):
                     ])
 
                 parts.extend([
-                    f"  .offset - LayerState for implicit '{self._property_name}.offset' layer (or None)",
-                    f"  .override - LayerState for implicit '{self._property_name}.override' layer (or None)",
-                    f"  .scale - LayerState for implicit '{self._property_name}.scale' layer (or None)",
+                    f"  .offset - LayerState for implicit '{layer}.offset' layer (or None)",
+                    f"  .override - LayerState for implicit '{layer}.override' layer (or None)",
+                    f"  .scale - LayerState for implicit '{layer}.scale' layer (or None)",
                 ])
 
                 return "\n".join(parts)
@@ -1924,18 +1905,18 @@ def _build_classes(core):
         @property
         def scroll_speed(self):
             scroll_speed_val = self._compute_current_state()[3]
-            return _MouseRigState.SmartPropertyState(self, "speed", scroll_speed_val)
+            return _MouseRigState.SmartPropertyState(self, "speed", scroll_speed_val, "scroll")
 
         @property
         def scroll_direction(self):
             scroll_direction_vec = self._compute_current_state()[4]
-            return _MouseRigState.SmartPropertyState(self, "direction", scroll_direction_vec)
+            return _MouseRigState.SmartPropertyState(self, "direction", scroll_direction_vec, "scroll")
 
         @property
         def scroll_vector(self):
             scroll_speed = self._compute_current_state()[3]
             scroll_direction = self._compute_current_state()[4]
-            return _MouseRigState.SmartPropertyState(self, "vector", scroll_direction * scroll_speed)
+            return _MouseRigState.SmartPropertyState(self, "vector", scroll_direction * scroll_speed, "scroll")
 
         @property
         def scroll(self):
