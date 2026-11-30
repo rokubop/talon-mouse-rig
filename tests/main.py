@@ -59,7 +59,7 @@ def toggle_test_ui(show: bool = None):
 
         _test_runner_state["group_names"] = [name for name, _ in test_groups]
 
-        show = show if show is not None else not actions.user.ui_elements_get_trees()
+        show = show if show is not None else not actions.user.ui_elements_is_active(test_summary_ui)
 
         if show:
             actions.user.ui_elements_show(lambda: test_runner_ui(test_groups))
