@@ -11,7 +11,7 @@ import time
 import math
 from functools import wraps
 from typing import Optional, TYPE_CHECKING, Union, Any
-from talon import cron, ctrl, settings
+from talon import ctrl, settings
 from .core import SubpixelAdjuster, mouse_move, mouse_move_relative, mouse_scroll_native, SCROLL_EMIT_THRESHOLD
 from .mouse_api import get_mouse_move_functions
 
@@ -420,7 +420,7 @@ def _build_classes(core):
             """Override to sync absolute position on start"""
             if self._frame_loop_job is None:
                 self._last_frame_time = time.perf_counter()
-                self._frame_loop_job = self._schedule_cron_interval(
+                self._frame_loop_job = self._schedule_interval(
                     self._get_frame_interval_str(),
                     self._make_frame_tick()
                 )
@@ -440,7 +440,7 @@ def _build_classes(core):
         def _stop_frame_loop(self):
             """Override to handle subpixel reset, position sync, and mouse-specific stop callbacks"""
             if self._frame_loop_job is not None:
-                self._cancel_cron(self._frame_loop_job)
+                self._cancel_timer(self._frame_loop_job)
                 self._frame_loop_job = None
                 self._last_frame_time = None
                 self._subpixel_adjuster.reset()
@@ -2077,7 +2077,7 @@ def _build_classes(core):
                 self._base_speed = 0.0
                 if len(self._layer_groups) == 0 and self._base_scroll_speed == 0:
                     self._stop_frame_loop()
-                cron.after("1ms", self._fire_move_stop_callbacks)
+                self._schedule_after("1ms", self._fire_move_stop_callbacks)
             else:
                 from .builder import ActiveBuilder
 
@@ -2096,7 +2096,7 @@ def _build_classes(core):
                     self.add_builder(move_builder)
                 else:
                     # Already still: nothing to ease down
-                    cron.after("1ms", self._fire_move_stop_callbacks)
+                    self._schedule_after("1ms", self._fire_move_stop_callbacks)
 
         @locked
         def bake_all(self):

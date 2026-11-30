@@ -1,6 +1,6 @@
 """Sequence runner for chaining rig actions with async awareness"""
 
-from talon import cron
+from talon import actions
 from .builder import RigBuilder
 
 
@@ -9,7 +9,7 @@ class WaitHandle:
 
     def __init__(self, ms: float):
         self._callbacks = []
-        cron.after(f"{int(ms)}ms", self._on_complete)
+        actions.user.rig_core().schedule.after(ms, self._on_complete)
 
     def _on_complete(self):
         for cb in self._callbacks:
