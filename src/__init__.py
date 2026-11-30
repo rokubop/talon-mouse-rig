@@ -21,6 +21,7 @@ Example usage:
 
 from typing import Optional
 import os
+import threading
 import time
 from talon import actions, app
 
@@ -37,6 +38,7 @@ from . import state as _state_mod
 from . import builder as _builder_mod
 
 _global_state = None
+_global_state_lock = threading.Lock()
 _ready = False
 
 
@@ -67,9 +69,10 @@ app.register("ready", _on_ready)
 def _get_global_state():
     """Get or create the global rig state"""
     global _global_state
-    if _global_state is None:
-        _global_state = _state_mod.RigState()
-    return _global_state
+    with _global_state_lock:
+        if _global_state is None:
+            _global_state = _state_mod.RigState()
+        return _global_state
 
 
 def reload_rig():
@@ -86,10 +89,11 @@ def reload_rig():
     if _global_state is not None:
         # Stop any active movements
         try:
-            # Stop movement first (sets base speed to 0)
-            _global_state.stop(transition_ms=0)
-            # Then stop the frame loop
-            _global_state._stop_frame_loop()
+            with _global_state._locked():
+                # Stop movement first (sets base speed to 0)
+                _global_state.stop(transition_ms=0)
+                # Then stop the frame loop
+                _global_state._stop_frame_loop()
         except Exception as e:
             pass
         _global_state = None
@@ -334,12 +338,13 @@ class Rig:
         """
         ms = _contracts_mod.validate_timing(ms, 'ms', method='reverse') if ms is not None else None
 
-        if ms is not None:
-            # Gradual reverse: emit copies to bridge transition
-            self._emit_reverse_copies(ms, easing)
+        with self._state._locked():
+            if ms is not None:
+                # Gradual reverse: emit copies to bridge transition
+                self._emit_reverse_copies(ms, easing)
 
-        # Always reverse all directions (instant or gradual)
-        self._reverse_all_directions()
+            # Always reverse all directions (instant or gradual)
+            self._reverse_all_directions()
 
     def _emit_reverse_copies(self, ms: float, easing: str = "linear"):
         """Helper: Emit copies of all layers and base velocity for gradual reverse transitions
@@ -413,11 +418,12 @@ class Rig:
 
         Only reverses user-named layers, not emit layers (which should fade in their original direction).
         """
-        # Core handles layer groups (direction/vector property_kind, skip emit layers)
-        self._state.reverse_all_directions()
+        with self._state._locked():
+            # Core handles layer groups (direction/vector property_kind, skip emit layers)
+            self._state.reverse_all_directions()
 
-        # Mouse-specific: flip base direction fields
-        self._state._base_direction = self._state._base_direction * -1
+            # Mouse-specific: flip base direction fields
+            self._state._base_direction = self._state._base_direction * -1
 
     def bake(self):
         """Bake all active builders to base state"""
@@ -433,13 +439,14 @@ class Rig:
         Example:
             rig.emit(500, "ease_out").then(lambda: print("Momentum faded"))
         """
-        # Get total current velocity (includes all layers)
-        speed, direction = self._state._compute_velocity()
-        current_velocity = direction * speed
+        with self._state._locked():
+            # Get total current velocity (includes all layers)
+            speed, direction = self._state._compute_velocity()
+            current_velocity = direction * speed
 
-        # Bake everything and zero out base speed
-        self._state.bake_all()
-        self._state._base_speed = 0.0
+            # Bake everything and zero out base speed
+            self._state.bake_all()
+            self._state._base_speed = 0.0
 
         layer_name = f"emit.base.{int(time.perf_counter() * 1000000)}"
         return self.layer(layer_name).vector.offset.to(current_velocity.x, current_velocity.y).revert(ms, easing)

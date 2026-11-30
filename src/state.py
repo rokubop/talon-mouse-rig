@@ -9,6 +9,7 @@ is inherited from BaseRigState in rig-core.
 
 import time
 import math
+from functools import wraps
 from typing import Optional, TYPE_CHECKING, Union, Any
 from talon import cron, ctrl, settings
 from .core import SubpixelAdjuster, mouse_move, mouse_move_relative, mouse_scroll_native, SCROLL_EMIT_THRESHOLD
@@ -32,6 +33,16 @@ def _build_classes(core):
     from .layer_group import LayerGroup
     from .contracts import BuilderConfig, ConfigError, validate_timing, VALID_LAYER_STATE_ATTRS
     from . import mode_operations
+
+    locked = core.locked
+
+    def via_state(method):
+        """locked, for the accessor objects that read the state"""
+        @wraps(method)
+        def wrapper(self, *args, **kwargs):
+            with self._rig_state._locked():
+                return method(self, *args, **kwargs)
+        return wrapper
 
     class _MouseRigState(core.BaseRigState):
         """Mouse-specific state manager extending BaseRigState"""
@@ -77,6 +88,7 @@ def _build_classes(core):
         # __repr__ / __str__
         # ====================================================================
 
+        @locked
         def __repr__(self) -> str:
             pos = self.pos
             speed = self.speed
@@ -155,6 +167,7 @@ def _build_classes(core):
         # MOUSE-SPECIFIC HELPERS
         # ====================================================================
 
+        @locked
         def time_alive(self, layer: str) -> Optional[float]:
             """Get time in seconds since builder was created. Returns None if layer doesn't exist."""
             if layer in self._layer_groups:
@@ -238,6 +251,7 @@ def _build_classes(core):
             self._rate_builder_cache[rate_cache_key] = (builder, builder.target_value)
             return False
 
+        @locked
         def add_builder(self, builder: 'ActiveBuilder'):
             """Override to add primed button logic"""
             layer = builder.config.layer_name
@@ -408,7 +422,7 @@ def _build_classes(core):
                 self._last_frame_time = time.perf_counter()
                 self._frame_loop_job = self._schedule_cron_interval(
                     self._get_frame_interval_str(),
-                    self._tick_frame
+                    self._make_frame_tick()
                 )
                 # Sync to actual mouse position only if we have absolute position builders
                 has_absolute_builder = any(
@@ -440,10 +454,7 @@ def _build_classes(core):
                             self._absolute_base_pos = current_mouse
 
                 for callback in self._stop_callbacks:
-                    try:
-                        callback()
-                    except Exception as e:
-                        pass
+                    self._call_out(callback, None)
                 self._stop_callbacks.clear()
 
         # ====================================================================
@@ -621,8 +632,8 @@ def _build_classes(core):
                 builder._last_emitted_scroll_pos = new_value
 
             completed_layers = self._remove_completed_builders(current_time)
+            # Callbacks run, then the loop checks whether to stop, after the lock is let go
             self._execute_phase_callbacks(phase_transitions)
-            self._stop_frame_loop_if_done()
 
         def _calculate_delta_time(self) -> tuple:
             """Calculate time since last frame. Returns (current_time, dt) where dt is None on first frame."""
@@ -703,9 +714,9 @@ def _build_classes(core):
             return completed_layers
 
         def _execute_phase_callbacks(self, phase_transitions: list):
-            """Execute callbacks for completed phases"""
+            """Queue callbacks for completed phases"""
             for builder, completed_phase in phase_transitions:
-                builder.lifecycle.execute_callbacks(completed_phase)
+                self._queue_phase_callbacks(builder, completed_phase)
 
         def _bake_group_to_base(self, group):
             """Bake base layer group's value into base state"""
@@ -803,6 +814,7 @@ def _build_classes(core):
                     if l in self._layer_orders:
                         del self._layer_orders[l]
 
+        @locked
         def stop(self, transition_ms: Optional[float] = None, easing: str = "linear", **kwargs):
             """Stop everything"""
             transition_ms = validate_timing(transition_ms, 'transition_ms', method='stop')
@@ -1245,6 +1257,7 @@ def _build_classes(core):
         # PUBLIC STATE ACCESSORS (inner classes)
         # ====================================================================
 
+        @locked
         def _base_target(self, input_type: str, property_name: str):
             """Where an unfinished base change of one input type's property
             ends, or None. Scroll and move keep separate base layers."""
@@ -1292,6 +1305,7 @@ def _build_classes(core):
                 return self._current_cardinal is not None
 
         @property
+        @locked
         def direction_cardinal(self):
             """Current direction as cardinal/intercardinal string"""
             direction_vec = self._compute_current_state()[2]
@@ -1300,27 +1314,32 @@ def _build_classes(core):
 
         class LayersView:
             """Dict-like read-only view of active layers."""
-            __slots__ = ('_groups',)
+            __slots__ = ('_groups', '_rig_state')
 
-            def __init__(self, groups):
+            def __init__(self, groups, rig_state):
                 self._groups = groups
+                self._rig_state = rig_state
 
             def __getitem__(self, name: str):
                 group = self._groups.get(name)
-                return _MouseRigState.LayerState(group) if group is not None else None
+                return _MouseRigState.LayerState(group, self._rig_state) if group is not None else None
 
             def get(self, name: str, default=None):
                 group = self._groups.get(name)
-                return _MouseRigState.LayerState(group) if group is not None else default
+                return _MouseRigState.LayerState(group, self._rig_state) if group is not None else default
 
+            @via_state
             def keys(self):
-                return self._groups.keys()
+                # A copy's keys, so iterating later can't race the frame loop
+                return dict(self._groups).keys()
 
+            @via_state
             def values(self):
-                return [_MouseRigState.LayerState(g) for g in self._groups.values()]
+                return [_MouseRigState.LayerState(g, self._rig_state) for g in self._groups.values()]
 
+            @via_state
             def items(self):
-                return [(k, _MouseRigState.LayerState(g)) for k, g in self._groups.items()]
+                return [(k, _MouseRigState.LayerState(g, self._rig_state)) for k, g in self._groups.items()]
 
             def __contains__(self, name: str) -> bool:
                 return name in self._groups
@@ -1328,25 +1347,29 @@ def _build_classes(core):
             def __len__(self) -> int:
                 return len(self._groups)
 
+            @via_state
             def __iter__(self):
-                return iter(self._groups)
+                return iter(list(self._groups))
 
             def __bool__(self) -> bool:
                 return bool(self._groups)
 
+            @via_state
             def __repr__(self) -> str:
                 return repr(dict(self.items()))
 
         @property
         def layers(self):
             """Dict-like view of active layers"""
-            return _MouseRigState.LayersView(self._layer_groups)
+            return _MouseRigState.LayersView(self._layer_groups, self)
 
         class LayerState:
             """State information for a specific layer"""
-            def __init__(self, group):
+            def __init__(self, group, rig_state):
                 self._group = group
+                self._rig_state = rig_state
 
+            @via_state
             def __repr__(self) -> str:
                 def format_value(val):
                     if is_vec2(val):
@@ -1402,16 +1425,19 @@ def _build_classes(core):
                 return self._group.mode
 
             @property
+            @via_state
             def operator(self) -> str:
                 if self._group.builders:
                     return self._group.builders[0].config.operator
                 return "accumulated"
 
             @property
+            @via_state
             def current(self):
                 return self._group.get_current_value()
 
             @property
+            @via_state
             def target(self):
                 return self._group.target
 
@@ -1420,6 +1446,7 @@ def _build_classes(core):
                 return time.perf_counter() - self._group.creation_time
 
             @property
+            @via_state
             def time_left(self) -> float:
                 if not self._group.builders:
                     return 0
@@ -1539,6 +1566,7 @@ def _build_classes(core):
             def __init__(self, rig_state):
                 self._rig_state = rig_state
 
+            @via_state
             def __repr__(self) -> str:
                 pos = self.pos
                 speed = self.speed
@@ -1579,6 +1607,7 @@ def _build_classes(core):
                 return self.__repr__()
 
             @property
+            @via_state
             def pos(self):
                 base_pos = self._rig_state._absolute_base_pos if self._rig_state._absolute_base_pos else Vec2(0, 0)
                 return _MouseRigState.BasePropertyState(self._rig_state, "pos", base_pos)
@@ -1597,6 +1626,7 @@ def _build_classes(core):
                 return _MouseRigState.CardinalPropertyState(self._rig_state, cardinal)
 
             @property
+            @via_state
             def vector(self):
                 base_vector = self._rig_state._base_direction * self._rig_state._base_speed
                 return _MouseRigState.BasePropertyState(self._rig_state, "vector", base_vector)
@@ -1611,6 +1641,7 @@ def _build_classes(core):
                 self._rig_state = rig_state
 
             @property
+            @via_state
             def pos(self):
                 base_scroll_amount = self._rig_state._base_scroll_direction * self._rig_state._base_scroll_speed
                 return _MouseRigState.BasePropertyState(self._rig_state, "vector", base_scroll_amount, "scroll")
@@ -1629,11 +1660,13 @@ def _build_classes(core):
                 return _MouseRigState.CardinalPropertyState(self._rig_state, cardinal, "scroll")
 
             @property
+            @via_state
             def vector(self):
                 base_scroll_vector = self._rig_state._base_scroll_direction * self._rig_state._base_scroll_speed
                 return _MouseRigState.BasePropertyState(self._rig_state, "vector", base_scroll_vector, "scroll")
 
             @property
+            @via_state
             def current(self):
                 return self._rig_state._base_scroll_direction * self._rig_state._base_scroll_speed
 
@@ -1649,6 +1682,7 @@ def _build_classes(core):
             def y(self):
                 return self.current.y
 
+            @via_state
             def __repr__(self):
                 return f"({self.current.x:.2f}, {self.current.y:.2f})"
 
@@ -1666,34 +1700,40 @@ def _build_classes(core):
                 self._rig_state = rig_state
 
             @property
+            @via_state
             def pos(self):
                 scroll_speed = self._rig_state._compute_current_state()[3]
                 scroll_direction = self._rig_state._compute_current_state()[4]
                 return _MouseRigState.SmartPropertyState(self._rig_state, "vector", scroll_direction * scroll_speed, "scroll")
 
             @property
+            @via_state
             def speed(self):
                 scroll_speed_val = self._rig_state._compute_current_state()[3]
                 return _MouseRigState.SmartPropertyState(self._rig_state, "speed", scroll_speed_val, "scroll")
 
             @property
+            @via_state
             def direction(self):
                 scroll_direction_vec = self._rig_state._compute_current_state()[4]
                 return _MouseRigState.SmartPropertyState(self._rig_state, "direction", scroll_direction_vec, "scroll")
 
             @property
+            @via_state
             def direction_cardinal(self):
                 scroll_direction_vec = self._rig_state._compute_current_state()[4]
                 cardinal = self._rig_state._get_cardinal_direction(scroll_direction_vec)
                 return _MouseRigState.CardinalPropertyState(self._rig_state, cardinal, "scroll")
 
             @property
+            @via_state
             def vector(self):
                 scroll_speed = self._rig_state._compute_current_state()[3]
                 scroll_direction = self._rig_state._compute_current_state()[4]
                 return _MouseRigState.SmartPropertyState(self._rig_state, "vector", scroll_direction * scroll_speed, "scroll")
 
             @property
+            @via_state
             def current(self):
                 scroll_speed = self._rig_state._compute_current_state()[3]
                 scroll_direction = self._rig_state._compute_current_state()[4]
@@ -1711,6 +1751,7 @@ def _build_classes(core):
             def y(self):
                 return self.current.y
 
+            @via_state
             def __repr__(self):
                 return f"({self.current.x:.2f}, {self.current.y:.2f})"
 
@@ -1882,37 +1923,44 @@ def _build_classes(core):
 
         # Override property getters to return smart accessors
         @property
+        @locked
         def pos(self):
             pos_vec = self._compute_current_state()[0]
             return _MouseRigState.SmartPropertyState(self, "pos", pos_vec)
 
         @property
+        @locked
         def speed(self):
             speed_val = self._compute_current_state()[1]
             return _MouseRigState.SmartPropertyState(self, "speed", speed_val)
 
         @property
+        @locked
         def direction(self):
             direction_vec = self._compute_current_state()[2]
             return _MouseRigState.SmartPropertyState(self, "direction", direction_vec)
 
         @property
+        @locked
         def vector(self):
             speed = self._compute_current_state()[1]
             direction = self._compute_current_state()[2]
             return _MouseRigState.SmartPropertyState(self, "vector", direction * speed)
 
         @property
+        @locked
         def scroll_speed(self):
             scroll_speed_val = self._compute_current_state()[3]
             return _MouseRigState.SmartPropertyState(self, "speed", scroll_speed_val, "scroll")
 
         @property
+        @locked
         def scroll_direction(self):
             scroll_direction_vec = self._compute_current_state()[4]
             return _MouseRigState.SmartPropertyState(self, "direction", scroll_direction_vec, "scroll")
 
         @property
+        @locked
         def scroll_vector(self):
             scroll_speed = self._compute_current_state()[3]
             scroll_direction = self._compute_current_state()[4]
@@ -1922,31 +1970,38 @@ def _build_classes(core):
         def scroll(self):
             return _MouseRigState.ScrollPropertyContainer(self)
 
+        @locked
         def button_prime(self, button: int):
             """Prime a mouse button to press on next movement and release on stop."""
             self._primed_button = button
 
+        @locked
         def add_stop_callback(self, callback):
             """Add a callback to fire when the frame loop stops"""
             self._stop_callbacks.append(callback)
 
+        @locked
         def add_scroll_stop_callback(self, callback):
             """Add a callback to fire when scroll stops"""
             self._scroll_stop_callbacks.append(callback)
 
+        @locked
         def add_move_stop_callback(self, callback):
             """Add a callback to fire when movement stops"""
             self._move_stop_callbacks.append(callback)
 
         def _fire_move_stop_callbacks(self):
-            """Fire and clear movement stop callbacks"""
-            for callback in self._move_stop_callbacks:
+            """Fire and clear movement stop callbacks, outside the lock"""
+            with self._locked():
+                callbacks = self._move_stop_callbacks.copy()
+                self._move_stop_callbacks.clear()
+            for callback in callbacks:
                 try:
                     callback()
                 except Exception as e:
                     print(f"Error in move stop callback: {e}")
-            self._move_stop_callbacks.clear()
 
+        @locked
         def scroll_stop(self, transition_ms: Optional[float] = None, easing: str = "linear", **kwargs):
             """Stop scrolling only"""
             transition_ms = validate_timing(transition_ms, 'transition_ms', method='scroll_stop')
@@ -1973,10 +2028,7 @@ def _build_classes(core):
             if transition_ms is None or transition_ms == 0:
                 self._base_scroll_speed = 0.0
                 for callback in self._scroll_stop_callbacks:
-                    try:
-                        callback()
-                    except Exception as e:
-                        print(f"Error in scroll stop callback: {e}")
+                    self._call_out(callback, "scroll stop callback")
                 self._scroll_stop_callbacks.clear()
                 if len(self._layer_groups) == 0 and self._base_speed == 0:
                     self._stop_frame_loop()
@@ -1995,6 +2047,7 @@ def _build_classes(core):
                     scroll_builder = ActiveBuilder(scroll_config, self, is_base_layer=True)
                     self.add_builder(scroll_builder)
 
+        @locked
         def move_stop(self, transition_ms: Optional[float] = None, easing: str = "linear", **kwargs):
             """Stop movement only"""
             transition_ms = validate_timing(transition_ms, 'transition_ms', method='move_stop')
@@ -2045,6 +2098,7 @@ def _build_classes(core):
                     # Already still: nothing to ease down
                     cron.after("1ms", self._fire_move_stop_callbacks)
 
+        @locked
         def bake_all(self):
             """Bake all active mouse movement builders immediately (not scroll)"""
             properties_to_bake = set()
@@ -2074,6 +2128,7 @@ def _build_classes(core):
                 if group and getattr(group, 'input_type', 'move') == 'move':
                     self.remove_layer(layer, bake=False)
 
+        @locked
         def bake_scroll_all(self):
             """Bake all active scroll builders immediately (not mouse movement)"""
             properties_to_bake = set()
@@ -2098,6 +2153,7 @@ def _build_classes(core):
                 if group and getattr(group, 'input_type', 'move') == 'scroll':
                     self.remove_layer(layer, bake=False)
 
+        @locked
         def reset(self):
             """Reset everything to default state"""
             self._stop_frame_loop()
@@ -2123,6 +2179,7 @@ def _build_classes(core):
             self._move_stop_callbacks.clear()
             self._primed_button = None
 
+        @locked
         def trigger_revert(self, layer: str, revert_ms: Optional[float] = None, easing: str = "linear", current_time: Optional[float] = None):
             """Trigger revert on a layer group"""
             if layer in self._layer_groups:

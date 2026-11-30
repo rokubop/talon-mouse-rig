@@ -334,6 +334,10 @@ builder = rig.speed.add(10).over(300)
 builder.run()  # execute now instead of waiting for GC
 ```
 
+### Threads
+
+The rig can be called from any thread. One lock covers its frame loop and every call, and `.then()` and stop callbacks run after it's let go.
+
 ## Platform APIs
 
 Mouse and scroll use OS-specific APIs for compatibility with games and applications that don't respond to Talon's default mouse movement.
