@@ -348,7 +348,7 @@ Mouse and scroll use OS-specific APIs for compatibility with games and applicati
 
 **Scroll** (`user.mouse_rig_scroll_api` setting):
 * `"default"` - Follows `user.mouse_rig_api` (default)
-* `"platform"` - Native OS API with sub-line precision (Windows, macOS), enabling smooth direction transitions at low scroll speeds
+* `"platform"` - Native OS API. Sub-line precision on Windows, enabling smooth direction transitions at low scroll speeds. Whole lines on macOS, the fraction carried to the next tick
 
 Individual actions can also override the API with the `api` parameter.
 
