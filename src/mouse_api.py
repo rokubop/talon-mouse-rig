@@ -15,8 +15,8 @@ Each API provides two movement modes:
 Scroll APIs use the same names. Talon's actions.mouse_scroll() quantizes small
 floats to zero, breaking smooth direction transitions at low scroll speeds, so
 every backend accumulates fractional values and emits when crossing integer
-thresholds. Windows and macOS have sub-line precision; talon and linux_x11 emit
-whole lines.
+thresholds. Windows has sub-line precision; talon, macos_cgevent and linux_x11
+emit whole lines.
 """
 
 import platform
@@ -267,14 +267,29 @@ def _make_macos_cgevent_mouse_move() -> Tuple[Callable[[float, float], None], Ca
     cg.CFRelease.restype = None
 
     kCGEventMouseMoved = 5
+    kCGEventLeftMouseDragged = 6
+    kCGEventRightMouseDragged = 7
+    kCGEventOtherMouseDragged = 27
     kCGMouseButtonLeft = 0
-    kCGMouseEventDeltaX = 56
-    kCGMouseEventDeltaY = 57
+    kCGMouseEventDeltaX = 4
+    kCGMouseEventDeltaY = 5
     kCGHIDEventTap = 0
+
+    def _event_type() -> Tuple[int, int]:
+        # Apps and games expect Dragged events, not Moved, while a button is held
+        down = ctrl.mouse_buttons_down()
+        if not down:
+            return kCGEventMouseMoved, kCGMouseButtonLeft
+        if 0 in down:
+            return kCGEventLeftMouseDragged, 0
+        if 1 in down:
+            return kCGEventRightMouseDragged, 1
+        return kCGEventOtherMouseDragged, min(down)
 
     def move_absolute(x: float, y: float) -> None:
         point = CGPoint(x, y)
-        event = cg.CGEventCreateMouseEvent(None, kCGEventMouseMoved, point, kCGMouseButtonLeft)
+        event_type, button = _event_type()
+        event = cg.CGEventCreateMouseEvent(None, event_type, point, button)
         if event:
             cg.CGEventPost(kCGHIDEventTap, event)
             cg.CFRelease(event)
@@ -285,7 +300,8 @@ def _make_macos_cgevent_mouse_move() -> Tuple[Callable[[float, float], None], Ca
         sdy = int(dy * scale)
         current_x, current_y = ctrl.mouse_pos()
         point = CGPoint(current_x + sdx, current_y + sdy)
-        event = cg.CGEventCreateMouseEvent(None, kCGEventMouseMoved, point, kCGMouseButtonLeft)
+        event_type, button = _event_type()
+        event = cg.CGEventCreateMouseEvent(None, event_type, point, button)
         if event:
             cg.CGEventSetIntegerValueField(event, kCGMouseEventDeltaX, sdx)
             cg.CGEventSetIntegerValueField(event, kCGMouseEventDeltaY, sdy)
@@ -537,8 +553,8 @@ def _make_macos_cgevent_mouse_scroll() -> Callable[[float, float], None]:
     """macOS CoreGraphics scroll via ctypes
 
     Uses CGEventCreateScrollWheelEvent2 (non-variadic, required for ARM64
-    Apple Silicon) with line units. Scales input to emit frequently enough
-    for smooth continuous scrolling.
+    Apple Silicon) with line units, so one line is one wheel notch.
+    Accumulates fractional lines and emits whole lines.
     """
     import ctypes
 
@@ -568,16 +584,15 @@ def _make_macos_cgevent_mouse_scroll() -> Callable[[float, float], None]:
     cg.CFRelease.argtypes = [ctypes.c_void_p]
     cg.CFRelease.restype = None
 
-    kCGScrollEventUnitLine = 0
+    kCGScrollEventUnitLine = 1
     kCGHIDEventTap = 0
-    SCALE = 30
 
     accum_x = [0.0]
     accum_y = [0.0]
 
     def scroll(dx: float, dy: float) -> None:
-        accum_x[0] += dx * SCALE
-        accum_y[0] += dy * SCALE
+        accum_x[0] += dx
+        accum_y[0] += dy
 
         delta_y = int(accum_y[0])
         delta_x = int(accum_x[0])
