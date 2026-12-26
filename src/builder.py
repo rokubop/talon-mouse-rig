@@ -6,6 +6,7 @@ ActiveBuilder extends BaseActiveBuilder with mouse-specific value resolution.
 
 import math
 import time
+from functools import wraps
 from talon import ctrl
 from typing import Optional, Callable, Any, TYPE_CHECKING
 
@@ -299,6 +300,15 @@ def _build_classes(core):
 # These use module-level globals set by _build_classes
 # ============================================================================
 
+def _holding_state_lock(method):
+    """Run a RigBuilder method holding its rig state's lock"""
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self.rig_state._locked():
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class BehaviorProxy:
     """Proxy that allows both .queue and .queue() syntax"""
 
@@ -433,11 +443,12 @@ class ScrollPropertyProxy:
 
     def emit(self, ms: float = 1000, easing: str = "linear") -> 'RigBuilder':
         """Convert current total scroll velocity to autonomous decaying offset"""
-        scroll_speed, scroll_direction = self.builder.rig_state._compute_scroll_velocity()
-        current_velocity = scroll_direction * scroll_speed
+        with self.builder.rig_state._locked():
+            scroll_speed, scroll_direction = self.builder.rig_state._compute_scroll_velocity()
+            current_velocity = scroll_direction * scroll_speed
 
-        self.builder.rig_state.bake_scroll_all()
-        self.builder.rig_state._base_scroll_speed = 0.0
+            self.builder.rig_state.bake_scroll_all()
+            self.builder.rig_state._base_scroll_speed = 0.0
 
         layer_name = f"emit.scroll.{int(time.perf_counter() * 1000000)}"
         self.builder._mark_invalid()
@@ -613,6 +624,7 @@ class RigBuilder:
         self.config.then_callbacks.append((stage, callback))
         return self
 
+    @_holding_state_lock
     def reverse(self, ms: Optional[float] = None, easing: str = "linear") -> 'RigBuilder':
         ms = validate_timing(ms, 'ms', method='reverse', mark_invalid=self._mark_invalid) if ms is not None else None
 
@@ -653,6 +665,7 @@ class RigBuilder:
         self._mark_invalid()
         return RigBuilder(self.rig_state, layer=layer_name)
 
+    @_holding_state_lock
     def copy(self, name: Optional[str] = None) -> 'RigBuilder':
         layer_name = self.config.layer_name
 
@@ -682,6 +695,7 @@ class RigBuilder:
         self._mark_invalid()
         return RigBuilder(self.rig_state, layer=copy_name)
 
+    @_holding_state_lock
     def emit(self, ms: float = 1000, easing: str = "linear") -> 'RigBuilder':
         if not self._executed and self._is_valid and self.config.property is not None:
             self._execute()
@@ -877,6 +891,7 @@ class RigBuilder:
         if self._is_valid and not self._executed:
             self._execute()
 
+    @_holding_state_lock
     def _execute(self):
         self._executed = True
 
