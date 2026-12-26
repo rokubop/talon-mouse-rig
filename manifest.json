@@ -15,7 +15,7 @@
   "license": "MIT",
   "dependencies": {
     "talon-rig-core": {
-      "min_version": "0.6.5",
+      "min_version": "0.7.0",
       "namespace": "user.rig_core",
       "github": "https://github.com/rokubop/talon-rig-core"
     },
@@ -98,9 +98,9 @@
       "user.rig_core_types",
       "user.ui_elements",
       "user.ui_elements_get_state",
-      "user.ui_elements_get_trees",
       "user.ui_elements_hide",
       "user.ui_elements_highlight",
+      "user.ui_elements_is_active",
       "user.ui_elements_set_state",
       "user.ui_elements_show",
       "user.ui_elements_unhighlight"
@@ -108,7 +108,7 @@
   },
   "validateDependencies": true,
   "_generator": "talon-pack",
-  "_generatorVersion": "3.3.1",
+  "_generatorVersion": "3.3.2",
   "_generatorRequiresVersionAction": true,
   "_generatorStrictNamespace": true,
   "_generatorFrozenFields": [],
