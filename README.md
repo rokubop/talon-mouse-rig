@@ -68,7 +68,7 @@ See [mouse_rig.py](mouse_rig.py) for full signatures and parameters.
 
 ### Dependencies
 
-- [**talon-rig-core**](https://github.com/rokubop/talon-rig-core) (v0.6.5+)
+- [**talon-rig-core**](https://github.com/rokubop/talon-rig-core) (v0.7.0+)
 
 ### Install
 
